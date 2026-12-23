@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dom Keyboard for Android</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px 16px; background: #f2f2f7; color: #111114; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 480px; margin: auto; background: #fff; border-radius: 16px; padding: 20px; }
+h1 { font-size: 22px; margin: 0 0 12px; }
+label { display: block; margin: 12px 0 4px; font-size: 14px; }
+input, textarea { width: 100%; padding: 12px; font-size: 16px; border: 1px solid #c9c9d2; border-radius: 10px; }
+textarea { height: 120px; }
+button, .btn { display: block; width: 100%; margin-top: 14px; padding: 13px; border: 0; border-radius: 10px; background: #0068d6; color: #fff; font: 600 16px system-ui, sans-serif; text-align: center; text-decoration: none; }
+#msg { min-height: 24px; margin-top: 12px; font-weight: 600; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1>Dom Keyboard for Android</h1>
+<form id="open">
+  <label for="pw">Password</label>
+  <input id="pw" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+  <button>Unlock</button>
+</form>
+<form id="make" hidden>
+  <label for="apk">1. DomKeyboard.apk chunein</label>
+  <input id="apk" type="file" accept=".apk" required>
+  <label for="list">2. Passwords: har line mein ek, kam az kam 8 characters</label>
+  <textarea id="list" spellcheck="false" required></textarea>
+  <button>vault-android.json banayein</button>
+</form>
+<div id="msg" role="status"></div>
+<div id="done" hidden>
+  <a class="btn" id="dl" href="#" download="DomKeyboard.apk">Download and install</a>
+  <ol>
+    <li>Open DomKeyboard.apk and allow "Install unknown apps" if asked</li>
+    <li>Open Dom Keyboard and send your code to the seller</li>
+    <li>Copy the key you receive and tap "Key paste karein"</li>
+    <li>Tap "Settings kholein" and turn on Dom Keyboard</li>
+    <li>Tap "Keyboard chunein" and pick Dom Keyboard</li>
+  </ol>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id), S = crypto.subtle, AES = 'AES-GCM';
+const rand = n => crypto.getRandomValues(new Uint8Array(n));
+const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const say = t => { $('msg').textContent = t; };
+function b64(buf) {
+  const b = new Uint8Array(buf); let s = '';
+  for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+  return btoa(s);
+}
+async function passKey(pw, salt, iterations) {
+  const m = await S.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return S.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, m, { name: AES, length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function openVault(v, pw) {
+  for (const s of v.slots) {
+    try {
+      const raw = await S.decrypt({ name: AES, iv: un64(s.iv) }, await passKey(pw, un64(s.salt), v.iter), un64(s.wk));
+      const k = await S.importKey('raw', raw, AES, false, ['decrypt']);
+      return await S.decrypt({ name: AES, iv: un64(v.iv) }, k, un64(v.ct));
+    } catch (e) { }
+  }
+  return null;
+}
+async function makeVault(bytes, list) {
+  const raw = rand(32), iv = rand(12), slots = [];
+  const k = await S.importKey('raw', raw, AES, false, ['encrypt']);
+  const ct = await S.encrypt({ name: AES, iv }, k, bytes);
+  for (const pw of list) {
+    const salt = rand(16), siv = rand(12);
+    const wk = await S.encrypt({ name: AES, iv: siv }, await passKey(pw, salt, 150000), raw);
+    slots.push({ salt: b64(salt), iv: b64(siv), wk: b64(wk) });
+  }
+  return { v: 1, iter: 150000, name: 'DomKeyboard.apk', iv: b64(iv), ct: b64(ct), slots };
+}
+$('open').onsubmit = async e => {
+  e.preventDefault(); say('Checking...');
+  try {
+    const r = await fetch('vault-android.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return say('vault-android.json is missing from the website.');
+    const apk = await openVault(await r.json(), $('pw').value.trim());
+    if (!apk) return say('Wrong password. Capital letters matter.');
+    $('dl').href = URL.createObjectURL(new Blob([apk], { type: 'application/vnd.android.package-archive' }));
+    $('open').hidden = true; $('done').hidden = false; say('Unlocked');
+  } catch (x) { say('Could not load. Check your internet and try again.'); }
+};
+$('make').onsubmit = async e => {
+  e.preventDefault();
+  const f = $('apk').files[0], list = $('list').value.split('\n').map(x => x.trim()).filter(Boolean);
+  if (!/\.apk$/i.test(f.name)) return say('Yeh APK file nahi hai. ZIP ko pehle extract karein.');
+  if (!list.length || list.some(x => x.length < 8)) return say('Har password kam az kam 8 characters ka ho.');
+  say('Ban raha hai...');
+  const v = await makeVault(await f.arrayBuffer(), list), a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(v)], { type: 'application/json' }));
+  a.download = 'vault-android.json'; a.click();
+  say('Ban gayi! Ab vault-android.json ko GitHub par upload karein.');
+};
+function mode() { const m = location.hash === '#make'; $('make').hidden = !m; $('open').hidden = m; $('done').hidden = true; say(''); }
+window.onhashchange = mode; mode();
+</script>
+</body>
+</html>
